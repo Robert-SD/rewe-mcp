@@ -1,4 +1,3 @@
-import { getOptionalAccessToken } from "../auth.js";
 import { ReweApiError } from "../errors.js";
 import {
   mapMarketDetails,
@@ -97,6 +96,7 @@ export async function setSelectedMarket(
     serviceType?: ServiceType;
     marketName?: string;
     city?: string;
+    syncAccount?: boolean;
   }
 ): Promise<MarketConfig> {
   const marketId = input.marketId.trim();
@@ -104,9 +104,11 @@ export async function setSelectedMarket(
     throw new ReweApiError("INVALID_INPUT", "marketId must not be empty.");
   }
 
+  const currentConfig = t.getMarketConfig();
   let marketName = input.marketName;
   let city = input.city;
   let zipCode = input.zipCode?.trim();
+  const serviceType = input.serviceType || currentConfig.serviceType;
 
   if (!marketName || !city || !zipCode) {
     try {
@@ -118,11 +120,19 @@ export async function setSelectedMarket(
       // Proceed even if market metadata lookup fails or mTLS is mocked
     }
   }
+  const syncZipCode = zipCode;
+  if (input.syncAccount && !syncZipCode) {
+    throw new ReweApiError(
+      "INVALID_INPUT",
+      "zipCode is required when syncAccount=true. Pass zipCode or pick a market whose postal code is known."
+    );
+  }
+  zipCode = syncZipCode || currentConfig.zipCode;
 
   const updated = t.setMarketConfig({
     marketId,
-    ...(zipCode ? { zipCode } : {}),
-    ...(input.serviceType ? { serviceType: input.serviceType } : {}),
+    zipCode,
+    serviceType,
     ...(marketName ? { marketName } : {}),
     ...(city ? { city } : {}),
   });
@@ -132,27 +142,32 @@ export async function setSelectedMarket(
   t.invalidateCache("GET /api/products");
   t.invalidateCache("GET /api/shop-overview");
 
-  // Best-effort sync to authenticated REWE account market selection
-  try {
-    const token = await getOptionalAccessToken();
-    if (token) {
+  if (input.syncAccount) {
+    try {
       await t.request("/api/customer-market-selections", {
         host: "mobile",
-        method: "PUT",
-        authMode: "optional",
-        marketId: updated.marketId,
-        zipCode: updated.zipCode,
-        serviceType: updated.serviceType,
+        method: "POST",
+        authMode: "required",
+        marketId,
+        zipCode,
+        serviceType,
         includeMarketHeaders: true,
         body: {
-          wwIdent: updated.marketId,
-          zipCode: updated.zipCode,
-          serviceType: updated.serviceType,
+          customerZipCode: zipCode,
+          serviceType,
+          wwIdent: marketId,
         },
       });
+    } catch (err) {
+      t.setMarketConfig({
+        marketId: currentConfig.marketId,
+        zipCode: currentConfig.zipCode,
+        serviceType: currentConfig.serviceType,
+        ...(currentConfig.marketName ? { marketName: currentConfig.marketName } : {}),
+        ...(currentConfig.city ? { city: currentConfig.city } : {}),
+      });
+      throw err;
     }
-  } catch {
-    // Ignore optional upstream sync errors; local config is authoritative
   }
 
   return updated;
