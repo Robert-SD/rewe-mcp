@@ -22,6 +22,7 @@ export interface HttpServerOptions {
   allowedHosts?: string[];
   allowedOrigins?: string[];
   enableDnsRebindingProtection?: boolean;
+  allowUnauthenticated?: boolean;
   version?: string;
   client?: ReweClient;
   createServer: ServerFactory;
@@ -61,6 +62,44 @@ function normalizePath(rawPath?: string): string {
 
 function sha256(value: string): Buffer {
   return createHash("sha256").update(value, "utf8").digest();
+}
+
+function envFlag(value: string | undefined, defaultValue: boolean): boolean {
+  const normalized = (value ?? "").trim().toLowerCase();
+  if (["1", "true", "yes", "on"].includes(normalized)) return true;
+  if (["0", "false", "no", "off"].includes(normalized)) return false;
+  return defaultValue;
+}
+
+export function isLoopbackHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (normalized === "localhost" || normalized === "::1") return true;
+  if (normalized.startsWith("::ffff:")) return isLoopbackHost(normalized.slice(7));
+  const parts = normalized.split(".");
+  return (
+    parts.length === 4 &&
+    parts[0] === "127" &&
+    parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)
+  );
+}
+
+function formatAllowedHost(value: string): string {
+  const normalized = value.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  return normalized.includes(":") ? `[${normalized}]` : normalized;
+}
+
+export function defaultAllowedHosts(host: string, port: number): string[] {
+  const hosts = new Set<string>(["localhost", "127.0.0.1", "::1"]);
+  const normalizedHost = host.trim().toLowerCase();
+  if (normalizedHost && normalizedHost !== "0.0.0.0" && normalizedHost !== "::") {
+    hosts.add(normalizedHost);
+  }
+  const result: string[] = [];
+  for (const value of hosts) {
+    const formatted = formatAllowedHost(value);
+    result.push(formatted, `${formatted}:${port}`);
+  }
+  return result;
 }
 
 function isAuthorized(req: IncomingMessage, expectedToken?: string): boolean {
@@ -207,7 +246,10 @@ export function resolveHttpConfigFromEnv(
     allowedOrigins: allowedOrigins?.length ? allowedOrigins : undefined,
     enableDnsRebindingProtection:
       overrides.enableDnsRebindingProtection ??
-      Boolean(allowedHosts?.length || allowedOrigins?.length),
+      envFlag(process.env.MCP_HTTP_DNS_REBINDING_PROTECTION, true),
+    allowUnauthenticated:
+      overrides.allowUnauthenticated ??
+      envFlag(process.env.MCP_HTTP_ALLOW_UNAUTHENTICATED, false),
     version: overrides.version,
     client: overrides.client,
     log: overrides.log,
@@ -224,6 +266,17 @@ export async function startHttpServer(
   const client = options.client ?? new ReweClient();
   const version = options.version ?? "0.1.0";
   const log = options.log ?? ((msg: string) => process.stderr.write(`${msg}\n`));
+
+  if (!options.authToken && !options.allowUnauthenticated) {
+    if (!isLoopbackHost(host)) {
+      throw new Error(
+        `refusing to start HTTP transport on non-loopback host ${host} without MCP_HTTP_AUTH_TOKEN. Set MCP_HTTP_AUTH_TOKEN or MCP_HTTP_ALLOW_UNAUTHENTICATED=true to override.`
+      );
+    }
+    log(
+      "WARNING: HTTP transport is running without bearer authentication on loopback. Set MCP_HTTP_AUTH_TOKEN to require it."
+    );
+  }
 
   const sessions = new Map<string, SessionEntry>();
 
@@ -246,13 +299,24 @@ export async function startHttpServer(
   }, Math.min(Math.max(Math.floor(sessionIdleMs / 2), 1000), 60_000));
   sweepTimer.unref();
 
+  let effectiveAllowedHosts: string[] = [];
+  const dnsRebindingProtectionEnabled = options.enableDnsRebindingProtection ?? true;
+  const configuredAllowedHosts = options.allowedHosts?.length ? options.allowedHosts : undefined;
+
+  const isHostAllowed = (hostHeader: string | undefined): boolean => {
+    if (!dnsRebindingProtectionEnabled) return true;
+    const allowlist = configuredAllowedHosts ?? effectiveAllowedHosts;
+    if (allowlist.length === 0) return true;
+    return typeof hostHeader === "string" && allowlist.includes(hostHeader.toLowerCase());
+  };
+
   const buildTransportOptions = (
     extra: Partial<ConstructorParameters<typeof WebStandardStreamableHTTPServerTransport>[0]>
   ) => ({
     enableJsonResponse: options.enableJsonResponse ?? false,
-    allowedHosts: options.allowedHosts,
+    allowedHosts: configuredAllowedHosts ?? effectiveAllowedHosts,
     allowedOrigins: options.allowedOrigins,
-    enableDnsRebindingProtection: options.enableDnsRebindingProtection ?? false,
+    enableDnsRebindingProtection: dnsRebindingProtectionEnabled,
     ...extra,
   });
 
@@ -359,6 +423,14 @@ export async function startHttpServer(
   };
 
   const server = http.createServer(async (req, res) => {
+    if (!isHostAllowed(req.headers.host)) {
+      await writeWebResponse(
+        res,
+        Response.json({ error: "Invalid Host header" }, { status: 403 })
+      );
+      return;
+    }
+
     let pathname: string;
     try {
       pathname = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`).pathname;
@@ -432,6 +504,7 @@ export async function startHttpServer(
 
   const addr = server.address();
   const actualPort = typeof addr === "object" && addr ? addr.port : requestedPort;
+  effectiveAllowedHosts = defaultAllowedHosts(host, actualPort);
   const displayHost = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
   const baseUrl = `http://${displayHost}:${actualPort}`;
 
