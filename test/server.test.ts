@@ -30,7 +30,6 @@ const EXPECTED_READ_ONLY_TOOLS = [
   "rewe_list_orders",
   "rewe_get_order_details",
   "rewe_get_favorites",
-  "rewe_get_timeslots",
   "rewe_regular_products",
   "rewe_plan_grocery_trip",
 ];
@@ -41,7 +40,10 @@ const EXPECTED_STATEFUL_TOOLS = [
   "rewe_manage_favorite",
   "rewe_get_basket",
   "rewe_set_basket_item",
+  "rewe_get_timeslots",
 ];
+
+const EXPECTED_DESTRUCTIVE_TOOLS = ["rewe_manage_favorite", "rewe_set_basket_item"];
 
 function jsonResponse(payload: unknown, status = 200) {
   const body = JSON.stringify(payload);
@@ -183,6 +185,11 @@ test("createServer: registers all 30 rewe_* tools with schemas, annotations, and
       assert.ok(tool, `Missing read-only tool ${name}`);
       assert.ok(tool.outputSchema, `Missing outputSchema on ${name}`);
       assert.equal(tool.annotations?.readOnlyHint, true, `${name} must have readOnlyHint: true`);
+      assert.notEqual(
+        tool.annotations?.destructiveHint,
+        true,
+        `${name} must not be destructive`
+      );
     }
 
     for (const name of EXPECTED_STATEFUL_TOOLS) {
@@ -190,7 +197,11 @@ test("createServer: registers all 30 rewe_* tools with schemas, annotations, and
       assert.ok(tool, `Missing stateful tool ${name}`);
       assert.ok(tool.outputSchema, `Missing outputSchema on ${name}`);
       assert.equal(tool.annotations?.readOnlyHint, false, `${name} must have readOnlyHint: false`);
-      assert.equal(tool.annotations?.destructiveHint, false, `${name} must have destructiveHint: false`);
+      assert.equal(
+        tool.annotations?.destructiveHint,
+        EXPECTED_DESTRUCTIVE_TOOLS.includes(name),
+        `${name} destructiveHint mismatch`
+      );
       assert.equal(tool.annotations?.idempotentHint, true, `${name} must have idempotentHint: true`);
     }
 

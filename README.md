@@ -141,7 +141,7 @@ When `/data` exists, `rewe-mcp` automatically looks for `/data/certs/certificate
 | `rewe_manage_favorite` | Add or remove a product in a REWE favorite list | Stateful (idempotent) |
 | `rewe_get_basket` | Fetch or initialize active Pickup/Delivery basket | Stateful (idempotent) |
 | `rewe_set_basket_item` | Set absolute quantity for a `listingId` in the basket (`0` removes) | Stateful (idempotent) |
-| `rewe_get_timeslots` | List available Pickup/Delivery timeslots and fees | Read-only |
+| `rewe_get_timeslots` | List available Pickup/Delivery timeslots and fees (may create a basket) | Stateful (idempotent) |
 
 ### Grocery Trip Planning
 
@@ -163,6 +163,7 @@ When `/data` exists, `rewe-mcp` automatically looks for `/data/certs/certificate
 | `REWE_SERVICE_TYPE` | `PICKUP` | Fallback default service (`PICKUP` or `DELIVERY`) |
 | `REWE_REFRESH_TOKEN` | None | Optional bootstrap refresh token |
 | `REWE_ACCESS_TOKEN` | None | Optional static/ephemeral access token |
+| `REWE_APP_VERSION` | `5.19.0` | REWE app version used in the default mobile User-Agent |
 | `REWE_MCP_CACHE` | `true` | Set to `false` / `0` / `off` to disable in-memory TTL cache |
 | `REWE_MCP_CACHE_MAX_ENTRIES` | `500` | Maximum cached responses in memory |
 | `MCP_TRANSPORT` | `stdio` | Set to `http` for Streamable HTTP mode |
